@@ -1,5 +1,9 @@
 # DoomToon
 
+> **Does your Toon run ReToon?** Then you don't need this app: install DOOM from
+> the Apps tab in ReToon's web interface. It works on a Toon 1 and a Toon 2,
+> without a restart. See [retoon/](retoon/README.md).
+
 Doom on your Toon 2. An app for a rooted Toon 2 running the original software
 with the ToonSoftwareCollective `tsc` helper: press **START DOOM** and the Toon
 restarts into DoomToon, a small system of its own that runs

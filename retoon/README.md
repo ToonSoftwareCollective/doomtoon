@@ -31,8 +31,8 @@ Leave the game from its menu, or hold a finger on the screen for three seconds.
 | Start (Options, +) | menu |
 
 - USB keyboards and game pads: ReToon has the drivers. On a Toon 1 that needs a
-  ReToon newer than 1.119. If the USB port of a Toon 1 is dead after a restart,
-  unplug the Toon from its power for 10 seconds.
+  ReToon newer than 1.119. Keyboard or game pad not working on a Toon 1? Restart
+  ReToon once; if that does not help, unplug the Toon for 10 seconds.
 - Bluetooth keyboards and game pads, Toon 2 only: pair them in the DOOM app,
   under Controllers. That button is only there when ReToon supports them.
 - Sound effects only, no music. Toon 1: needs a ReToon newer than 1.119; on
