@@ -1,0 +1,169 @@
+From: DoomToon
+Subject: [PATCH] i_joystick: gamepad hotplug, centre of a stick at rest
+
+Chocolate Doom opened the gamepad once, at start. A pad that went away
+(Bluetooth sleep, cable pulled) and came back was never used again, and the
+game could not be controlled any more. Now a pad that goes away is closed
+(with everything it held let go), and the first one that turns up again is
+opened, checked once a second; with no pad at start the subsystem is kept
+for that.
+
+A Nintendo Switch Pro Controller on the Toon's USB port rests with its left
+stick at about half left (over Bluetooth it is centred): the player walked
+by itself. Each stick axis is now read when the pad is opened, and that
+position, up to 60 % off, is taken as its centre; the axis is scaled so
+the full range is still reached on both sides.
+
+---
+--- a/src/i_joystick.c	2026-10-25 14:48:49.188717682 +0000
++++ b/src/i_joystick.c	2026-10-25 14:48:49.214719132 +0000
+@@ -34,6 +34,18 @@
+ #include "m_misc.h"
+ 
+ static SDL_GameController *gamepad = NULL;
++
++// A pad that goes away (Bluetooth sleep, cable pulled) is closed, and the
++// first one that turns up again is opened: looked for once a second.
++#define GAMEPAD_RETRY_MS 1000
++static Uint32 gamepad_retry_at;
++
++// Where each stick axis rests, read when the pad is opened, so that a pad
++// whose stick is off-centre at rest does not walk by itself. Only offsets
++// up to GAMEPAD_CENTRE_MAX count as "rest" (a stick held at that moment is
++// taken as centred: its offset is ignored).
++#define GAMEPAD_CENTRE_MAX (60 * 32768 / 100)
++static int axis_centre[SDL_CONTROLLER_AXIS_MAX];
+ static SDL_Joystick *joystick = NULL;
+ 
+ // Configuration variables:
+@@ -172,6 +184,47 @@
+     return index;
+ }
+ 
++static void ReadAxisCentres(void)
++{
++    int a;
++
++    SDL_GameControllerUpdate();
++    for (a = 0; a < SDL_CONTROLLER_AXIS_MAX; ++a)
++    {
++        int v = SDL_GameControllerGetAxis(gamepad, a);
++
++        // triggers rest at 0 and only go up: leave them alone
++        if (a == SDL_CONTROLLER_AXIS_TRIGGERLEFT
++         || a == SDL_CONTROLLER_AXIS_TRIGGERRIGHT
++         || v <= -GAMEPAD_CENTRE_MAX || v >= GAMEPAD_CENTRE_MAX)
++        {
++            v = 0;
++        }
++        axis_centre[a] = v;
++        if (v != 0)
++        {
++            printf("I_InitGamepad: axis %d rests at %d, taken as centre\n", a, v);
++        }
++    }
++}
++
++// An axis relative to its centre, scaled back to the full range
++static int CentredAxis(SDL_GameControllerAxis axis)
++{
++    int v = SDL_GameControllerGetAxis(gamepad, axis);
++    int c = axis_centre[axis];
++
++    if (c == 0)
++    {
++        return v;
++    }
++    if (v >= c)
++    {
++        return (v - c) * 32767 / (32767 - c);
++    }
++    return (v - c) * 32768 / (32768 + c);
++}
++
+ void I_InitGamepad(void)
+ {
+     SDL_JoystickGUID guid;
+@@ -191,8 +244,8 @@
+ 
+     if (index < 0)
+     {
+-        printf("I_InitGamepad: No gamepad found.\n");
+-        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
++        // keep the subsystem: a pad that turns up later is picked up
++        printf("I_InitGamepad: No gamepad found (yet).\n");
+         return;
+     }
+ 
+@@ -220,9 +273,42 @@
+     SDL_GameControllerEventState(SDL_ENABLE);
+ 
+     printf("I_InitGamepad: %s\n", SDL_GameControllerName(gamepad));
++    ReadAxisCentres();
+     I_AtExit(I_ShutdownGamepad, true);
+ }
+ 
++// A pad that went away is closed; a pad that (re)appears is opened.
++static void CheckGamepadPresence(void)
++{
++    if (gamepad != NULL && !SDL_GameControllerGetAttached(gamepad))
++    {
++        event_t ev;
++
++        printf("I_UpdateGamepad: %s went away\n", SDL_GameControllerName(gamepad));
++        SDL_GameControllerClose(gamepad);
++        gamepad = NULL;
++
++        // let go of whatever was held
++        memset(&ev, 0, sizeof(ev));
++        ev.type = ev_joystick;
++        D_PostEvent(&ev);
++    }
++
++    if (gamepad == NULL && SDL_TICKS_PASSED(SDL_GetTicks(), gamepad_retry_at)
++     && SDL_WasInit(SDL_INIT_GAMECONTROLLER))
++    {
++        int index = DeviceIndexGamepad();
++
++        gamepad_retry_at = SDL_GetTicks() + GAMEPAD_RETRY_MS;
++        if (index >= 0 && (gamepad = SDL_GameControllerOpen(index)) != NULL)
++        {
++            joystick_index = index;
++            printf("I_UpdateGamepad: %s connected\n", SDL_GameControllerName(gamepad));
++            ReadAxisCentres();
++        }
++    }
++}
++
+ static int GetTriggerStateGamepad(SDL_GameControllerAxis trigger)
+ {
+     return (SDL_GameControllerGetAxis(gamepad, trigger) > TRIGGER_THRESHOLD);
+@@ -408,22 +494,24 @@
+ 
+ void I_UpdateGamepad(void)
+ {
++    CheckGamepadPresence();
++
+     if (gamepad != NULL)
+     {
+         event_t ev;
+         int axis_values[SDL_CONTROLLER_AXIS_MAX];
+ 
+         axis_values[SDL_CONTROLLER_AXIS_LEFTX] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTX);
++            CentredAxis(SDL_CONTROLLER_AXIS_LEFTX);
+ 
+         axis_values[SDL_CONTROLLER_AXIS_LEFTY] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTY);
++            CentredAxis(SDL_CONTROLLER_AXIS_LEFTY);
+ 
+         axis_values[SDL_CONTROLLER_AXIS_RIGHTX] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_RIGHTX);
++            CentredAxis(SDL_CONTROLLER_AXIS_RIGHTX);
+ 
+         axis_values[SDL_CONTROLLER_AXIS_RIGHTY] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_RIGHTY);
++            CentredAxis(SDL_CONTROLLER_AXIS_RIGHTY);
+ 
+         ev.type = ev_joystick;
+         ev.data1 = GetButtonsStateGamepad();

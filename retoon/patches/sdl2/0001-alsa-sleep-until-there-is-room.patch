@@ -1,0 +1,17 @@
+diff -Nru a/src/audio/alsa/SDL_alsa_audio.c b/src/audio/alsa/SDL_alsa_audio.c
+--- a/src/audio/alsa/SDL_alsa_audio.c	2026-12-22 16:34:42.289009412 +0000
++++ b/src/audio/alsa/SDL_alsa_audio.c	2026-12-22 16:34:42.531008344 +0000
+@@ -371,9 +371,10 @@
+ 
+         if (status < 0) {
+             if (status == -EAGAIN) {
+-                /* Apparently snd_pcm_recover() doesn't handle this case -
+-                   does it assume snd_pcm_wait() above? */
+-                SDL_Delay(1);
++                /* The buffer is full: sleep until a period has been played.
++                   Trying again every millisecond took a fifth of the Toon's
++                   CPU. An error here comes back from the next write. */
++                ALSA_snd_pcm_wait(this->hidden->pcm_handle, 100);
+                 continue;
+             }
+             status = ALSA_snd_pcm_recover(this->hidden->pcm_handle, status, 0);

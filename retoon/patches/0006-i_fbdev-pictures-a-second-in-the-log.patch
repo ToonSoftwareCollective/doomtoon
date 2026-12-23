@@ -1,0 +1,42 @@
+diff -Nru a/src/i_fbdev.c b/src/i_fbdev.c
+--- a/src/i_fbdev.c	2026-12-22 16:05:06.288736281 +0000
++++ b/src/i_fbdev.c	2026-12-22 16:12:22.527407333 +0000
+@@ -182,6 +182,38 @@
+         }
+     }
+     redraw = false;
++
++    // DOOM_FPS: the number of pictures a second in the log, every 5 seconds
++    {
++        static int show = -1, frames;
++        static Uint32 since, last, longest, late;
++        Uint32 now = SDL_GetTicks();
++
++        if (show < 0)
++        {
++            show = getenv("DOOM_FPS") != NULL;
++            since = last = now;
++        }
++        if (now - last > longest)
++        {
++            longest = now - last;
++        }
++        if (now - last > 60)
++        {
++            ++late;
++        }
++        last = now;
++        ++frames;
++        if (show && now - since >= 5000)
++        {
++            printf("I_FB_Update: %u.%u pictures a second, longest pause %u ms, %u over 60 ms\n",
++                   frames * 1000 / (now - since), frames * 10000 / (now - since) % 10,
++                   longest, late);
++            frames = 0;
++            longest = late = 0;
++            since = now;
++        }
++    }
+ }
+ 
+ void I_FB_Shutdown(void)

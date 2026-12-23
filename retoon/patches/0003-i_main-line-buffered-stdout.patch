@@ -1,0 +1,20 @@
+From: DoomToon
+Subject: [PATCH] i_main: line-buffered stdout
+
+DoomToon sends Chocolate Doom's output to a log file and may stop the game
+with SIGTERM; with full buffering the log was then empty.
+
+---
+--- a/src/i_main.c	2026-10-25 14:30:32.239631279 +0000
++++ b/src/i_main.c	2026-10-25 14:30:32.264632669 +0000
+@@ -40,6 +40,10 @@
+ 
+ int main(int argc, char **argv)
+ {
++    // Output line by line when it goes to a file: what was printed is
++    // there even when the game is stopped by a signal.
++    setvbuf(stdout, NULL, _IOLBF, 0);
++
+     // save arguments
+ 
+     myargc = argc;

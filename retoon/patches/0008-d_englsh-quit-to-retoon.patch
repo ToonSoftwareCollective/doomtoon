@@ -1,0 +1,7 @@
+Quit Game goes back to ReToon here, not to DOS.
+
+--- a/src/doom/d_englsh.h
++++ b/src/doom/d_englsh.h
+@@ -63 +63 @@
+-#define DOSY		"(press y to quit to dos.)"
++#define DOSY		"(press y to quit to retoon.)"

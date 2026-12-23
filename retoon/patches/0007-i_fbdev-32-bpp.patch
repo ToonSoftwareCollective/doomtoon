@@ -1,0 +1,109 @@
+diff -Nru a/src/i_fbdev.c b/src/i_fbdev.c
+--- a/src/i_fbdev.c	2026-12-22 16:43:09.854465029 +0000
++++ b/src/i_fbdev.c	2026-12-22 16:43:09.961464446 +0000
+@@ -5,7 +5,7 @@
+ // of the License, or (at your option) any later version.
+ //
+ // DESCRIPTION:
+-//	Direct output to a 16 bpp Linux framebuffer: the 320x200 picture is
++//	Direct output to a 16 or 32 bpp Linux framebuffer: the 320x200 picture is
+ //	scaled (nearest pixel) in one line of RAM, which is copied to the
+ //	screen as often as needed. Lines that did not change are skipped.
+ //
+@@ -31,8 +31,9 @@
+ static byte *view;
+ 
+ static struct fb_var_screeninfo var;
+-static uint16_t colour[256];
+-static uint16_t *line;			// one scaled line
++static uint32_t colour[256];
++static int bytes;			// for each pixel: 2 or 4
++static void *line;			// one scaled line
+ static uint16_t *column;		// source column of each screen column
+ static int row_start[SCREENHEIGHT + 1];	// first screen line of each source line
+ static byte last[SCREENWIDTH * SCREENHEIGHT];
+@@ -61,7 +62,7 @@
+         I_FB_Shutdown();
+         return false;
+     }
+-    if (var.bits_per_pixel != 16 || var.xres < SCREENWIDTH || var.yres < SCREENHEIGHT)
++    if ((var.bits_per_pixel != 16 && var.bits_per_pixel != 32) || var.xres < SCREENWIDTH || var.yres < SCREENHEIGHT)
+     {
+         printf("I_FB_Init: %s: %ux%u with %u bits per pixel is not supported\n",
+                dev, var.xres, var.yres, var.bits_per_pixel);
+@@ -69,6 +70,7 @@
+         return false;
+     }
+ 
++    bytes = var.bits_per_pixel / 8;
+     stride = fix.line_length;
+     mem_len = (size_t) stride * (var.yoffset + var.yres);
+     mem = mmap(NULL, mem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+@@ -95,9 +97,9 @@
+     view_w &= ~1;
+     view_x = ((var.xres - view_w) / 2) & ~1;
+     view = mem + (var.yoffset + (var.yres - view_h) / 2) * stride
+-         + (var.xoffset + view_x) * 2;
++         + (var.xoffset + view_x) * bytes;
+ 
+-    line = malloc(view_w * 2);
++    line = malloc(view_w * bytes);
+     column = malloc(view_w * sizeof(*column));
+     if (line == NULL || column == NULL)
+     {
+@@ -114,7 +116,7 @@
+     }
+     for (y = 0; y < (int) var.yres; ++y)
+     {
+-        memset(mem + (var.yoffset + y) * stride + var.xoffset * 2, 0, var.xres * 2);
++        memset(mem + (var.yoffset + y) * stride + var.xoffset * bytes, 0, var.xres * bytes);
+     }
+ 
+     redraw = true;
+@@ -143,22 +145,34 @@
+ 
+ static void ScaleLine(const byte *src)
+ {
++    uint16_t *line16 = line;
+     int i;
+ 
++    if (bytes == 4)
++    {
++        uint32_t *line32 = line;
++
++        for (i = 0; i < view_w; ++i)
++        {
++            line32[i] = colour[src[column[i]]];
++        }
++        return;
++    }
++
+     if (view_w == SCREENWIDTH * 2)
+     {
+         for (i = 0; i < SCREENWIDTH; ++i)
+         {
+             uint16_t c = colour[src[i]];
+ 
+-            line[i * 2] = c;
+-            line[i * 2 + 1] = c;
++            line16[i * 2] = c;
++            line16[i * 2 + 1] = c;
+         }
+         return;
+     }
+     for (i = 0; i < view_w; ++i)
+     {
+-        line[i] = colour[src[column[i]]];
++        line16[i] = colour[src[column[i]]];
+     }
+ }
+ 
+@@ -178,7 +192,7 @@
+         ScaleLine(src);
+         for (y = row_start[row]; y < row_start[row + 1]; ++y)
+         {
+-            memcpy(view + y * stride, line, view_w * 2);
++            memcpy(view + y * stride, line, view_w * bytes);
+         }
+     }
+     redraw = false;

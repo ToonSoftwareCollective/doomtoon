@@ -1,0 +1,338 @@
+diff -Nru a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-12-22 15:10:30.253897546 +0000
++++ b/src/CMakeLists.txt	2026-12-22 15:10:30.253897546 +0000
+@@ -85,6 +85,7 @@
+     i_sound.c           i_sound.h
+     i_timer.c           i_timer.h
+     i_video.c           i_video.h
++    i_fbdev.c           i_fbdev.h
+     i_videohr.c         i_videohr.h
+     i_winmusic.c
+     midifallback.c      midifallback.h
+diff -Nru a/src/i_fbdev.c b/src/i_fbdev.c
+--- a/src/i_fbdev.c	1970-01-01 00:00:00.000000000 +0000
++++ b/src/i_fbdev.c	2026-12-22 15:10:30.253897546 +0000
+@@ -0,0 +1,203 @@
++//
++// This program is free software; you can redistribute it and/or
++// modify it under the terms of the GNU General Public License
++// as published by the Free Software Foundation; either version 2
++// of the License, or (at your option) any later version.
++//
++// DESCRIPTION:
++//	Direct output to a 16 bpp Linux framebuffer: the 320x200 picture is
++//	scaled (nearest pixel) in one line of RAM, which is copied to the
++//	screen as often as needed. Lines that did not change are skipped.
++//
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <linux/fb.h>
++
++#include "i_fbdev.h"
++#include "i_video.h"
++
++static int fd = -1;
++static byte *mem = MAP_FAILED;
++static size_t mem_len;
++static int stride, view_x, view_w, view_h;
++static byte *view;
++
++static struct fb_var_screeninfo var;
++static uint16_t colour[256];
++static uint16_t *line;			// one scaled line
++static uint16_t *column;		// source column of each screen column
++static int row_start[SCREENHEIGHT + 1];	// first screen line of each source line
++static byte last[SCREENWIDTH * SCREENHEIGHT];
++static boolean redraw = true;
++
++boolean I_FB_Init(boolean four_by_three)
++{
++    const char *dev = getenv("DOOM_FBDEV");
++    struct fb_fix_screeninfo fix;
++    int i, y;
++
++    if (dev == NULL || *dev == '\0')
++    {
++        return false;
++    }
++    if (mem != MAP_FAILED)
++    {
++        return true;
++    }
++
++    fd = open(dev, O_RDWR | O_CLOEXEC);
++    if (fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0
++     || ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0)
++    {
++        printf("I_FB_Init: %s: %s\n", dev, strerror(errno));
++        I_FB_Shutdown();
++        return false;
++    }
++    if (var.bits_per_pixel != 16 || var.xres < SCREENWIDTH || var.yres < SCREENHEIGHT)
++    {
++        printf("I_FB_Init: %s: %ux%u with %u bits per pixel is not supported\n",
++               dev, var.xres, var.yres, var.bits_per_pixel);
++        I_FB_Shutdown();
++        return false;
++    }
++
++    stride = fix.line_length;
++    mem_len = (size_t) stride * (var.yoffset + var.yres);
++    mem = mmap(NULL, mem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (mem == MAP_FAILED)
++    {
++        printf("I_FB_Init: mmap: %s\n", strerror(errno));
++        I_FB_Shutdown();
++        return false;
++    }
++
++    view_w = var.xres;
++    view_h = var.yres;
++    if (four_by_three)
++    {
++        if (view_w * 3 > view_h * 4)
++        {
++            view_w = view_h * 4 / 3;
++        }
++        else
++        {
++            view_h = view_w * 3 / 4;
++        }
++    }
++    view_w &= ~1;
++    view_x = ((var.xres - view_w) / 2) & ~1;
++    view = mem + (var.yoffset + (var.yres - view_h) / 2) * stride
++         + (var.xoffset + view_x) * 2;
++
++    line = malloc(view_w * 2);
++    column = malloc(view_w * sizeof(*column));
++    if (line == NULL || column == NULL)
++    {
++        I_FB_Shutdown();
++        return false;
++    }
++    for (i = 0; i < view_w; ++i)
++    {
++        column[i] = i * SCREENWIDTH / view_w;
++    }
++    for (i = 0; i <= SCREENHEIGHT; ++i)
++    {
++        row_start[i] = i * view_h / SCREENHEIGHT;
++    }
++    for (y = 0; y < (int) var.yres; ++y)
++    {
++        memset(mem + (var.yoffset + y) * stride + var.xoffset * 2, 0, var.xres * 2);
++    }
++
++    redraw = true;
++    printf("I_FB_Init: %s, %ux%u, picture %dx%d\n",
++           dev, var.xres, var.yres, view_w, view_h);
++    return true;
++}
++
++static unsigned int Channel(unsigned int value, const struct fb_bitfield *field)
++{
++    return (value >> (8 - field->length)) << field->offset;
++}
++
++void I_FB_SetPalette(const SDL_Color *colors)
++{
++    int i;
++
++    for (i = 0; i < 256; ++i)
++    {
++        colour[i] = Channel(colors[i].r, &var.red)
++                  | Channel(colors[i].g, &var.green)
++                  | Channel(colors[i].b, &var.blue);
++    }
++    redraw = true;
++}
++
++static void ScaleLine(const byte *src)
++{
++    int i;
++
++    if (view_w == SCREENWIDTH * 2)
++    {
++        for (i = 0; i < SCREENWIDTH; ++i)
++        {
++            uint16_t c = colour[src[i]];
++
++            line[i * 2] = c;
++            line[i * 2 + 1] = c;
++        }
++        return;
++    }
++    for (i = 0; i < view_w; ++i)
++    {
++        line[i] = colour[src[column[i]]];
++    }
++}
++
++void I_FB_Update(const byte *src)
++{
++    int row, y;
++
++    for (row = 0; row < SCREENHEIGHT; ++row, src += SCREENWIDTH)
++    {
++        byte *old = last + row * SCREENWIDTH;
++
++        if (!redraw && !memcmp(old, src, SCREENWIDTH))
++        {
++            continue;
++        }
++        memcpy(old, src, SCREENWIDTH);
++        ScaleLine(src);
++        for (y = row_start[row]; y < row_start[row + 1]; ++y)
++        {
++            memcpy(view + y * stride, line, view_w * 2);
++        }
++    }
++    redraw = false;
++}
++
++void I_FB_Shutdown(void)
++{
++    if (mem != MAP_FAILED)
++    {
++        munmap(mem, mem_len);
++        mem = MAP_FAILED;
++    }
++    if (fd >= 0)
++    {
++        close(fd);
++        fd = -1;
++    }
++    free(line);
++    free(column);
++    line = NULL;
++    column = NULL;
++}
+diff -Nru a/src/i_fbdev.h b/src/i_fbdev.h
+--- a/src/i_fbdev.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/i_fbdev.h	2026-12-22 15:10:30.253897546 +0000
+@@ -0,0 +1,16 @@
++//
++// Direct output to a 16 bpp Linux framebuffer (DoomToon, Toon 1): no GPU
++// and no SDL video driver for it. On when DOOM_FBDEV names the device.
++//
++#ifndef __I_FBDEV__
++#define __I_FBDEV__
++
++#include "SDL.h"
++#include "doomtype.h"
++
++boolean I_FB_Init(boolean four_by_three);
++void I_FB_SetPalette(const SDL_Color *colors);
++void I_FB_Update(const byte *src);
++void I_FB_Shutdown(void);
++
++#endif
+diff -Nru a/src/i_video.c b/src/i_video.c
+--- a/src/i_video.c	2026-12-22 15:10:30.252897555 +0000
++++ b/src/i_video.c	2026-12-22 15:10:30.253897546 +0000
+@@ -34,6 +34,7 @@
+ #include "d_loop.h"
+ #include "deh_str.h"
+ #include "doomtype.h"
++#include "i_fbdev.h"
+ #include "i_input.h"
+ #include "i_joystick.h"
+ #include "i_system.h"
+@@ -86,6 +87,10 @@
+ 
+ static boolean initialized = false;
+ 
++// drawing straight to a Linux framebuffer (DOOM_FBDEV), without a renderer?
++
++static boolean use_fbdev = false;
++
+ // disable mouse?
+ 
+ static boolean nomouse = false;
+@@ -276,6 +281,12 @@
+     {
+         SetShowCursor(true);
+ 
++        if (use_fbdev)
++        {
++            I_FB_Shutdown();
++            use_fbdev = false;
++        }
++
+         SDL_FreeSurface(argbbuffer);
+         SDL_FreeSurface(screenbuffer);
+         SDL_DestroyTexture(texture_upscaled);
+@@ -713,6 +724,11 @@
+     if (noblit)
+         return;
+ 
++    if (use_fbdev)
++    {
++        need_resize = false;
++    }
++
+     if (need_resize)
+     {
+         if (SDL_GetTicks() > last_resize_time + RESIZE_DELAY)
+@@ -774,7 +790,11 @@
+         SDL_SetPaletteColors(screenbuffer->format->palette, palette, 0, 256);
+         palette_to_set = false;
+ 
+-        if (vga_porch_flash)
++        if (use_fbdev)
++        {
++            I_FB_SetPalette(palette);
++        }
++        else if (vga_porch_flash)
+         {
+             // "flash" the pillars/letterboxes with palette changes, emulating
+             // VGA "porch" behaviour (GitHub issue #832)
+@@ -783,6 +803,13 @@
+         }
+     }
+ 
++    if (use_fbdev)
++    {
++        I_FB_Update(I_VideoBuffer);
++        V_RestoreDiskBackground();
++        return;
++    }
++
+     // Blit from the paletted 8-bit screen buffer to the intermediate
+     // 32-bit RGBA buffer and update the intermediate texture with the
+     // contents of the RGBA buffer.
+@@ -1266,6 +1293,25 @@
+         I_InitWindowIcon();
+     }
+ 
++    // On a framebuffer only the paletted buffer is needed; the window is
++    // the dummy video driver's and never shown.
++
++    use_fbdev = I_FB_Init(aspect_ratio_correct == 1);
++    if (use_fbdev)
++    {
++        if (screenbuffer == NULL)
++        {
++            screenbuffer = SDL_CreateRGBSurface(0,
++                                                SCREENWIDTH, SCREENHEIGHT, 8,
++                                                0, 0, 0, 0);
++        }
++        return;
++    }
++    if (getenv("DOOM_FBDEV") != NULL)
++    {
++        I_Error("The framebuffer cannot be used");
++    }
++
+     // The SDL_RENDERER_TARGETTEXTURE flag is required to render the
+     // intermediate texture into the upscaled texture.
+     renderer_flags = SDL_RENDERER_TARGETTEXTURE;

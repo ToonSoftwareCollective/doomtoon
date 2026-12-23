@@ -1,0 +1,93 @@
+diff -Nru a/src/effect_position.c b/src/effect_position.c
+--- a/src/effect_position.c	2026-12-22 16:27:38.745427811 +0000
++++ b/src/effect_position.c	2026-12-22 16:27:38.760427720 +0000
+@@ -768,25 +768,17 @@
+     /* 16 signed bits (lsb) * 2 channels. */
+     Sint16 *ptr = (Sint16 *) stream;
+     const SDL_bool opp = ((position_args *)udata)->room_angle == 180 ? SDL_TRUE : SDL_FALSE;
++    /* whole numbers (1.0 = 32768): the Toon's CPU has no floating point */
+     const float dist_f = ((position_args *)udata)->distance_f;
+-    const float left_f = ((position_args *)udata)->left_f;
+-    const float right_f = ((position_args *)udata)->right_f;
++    const int left_i = (int)(((position_args *)udata)->left_f * dist_f * 32768.0f);
++    const int right_i = (int)(((position_args *)udata)->right_f * dist_f * 32768.0f);
+     int i;
+ 
+     (void)chan;
+ 
+-#if 0
+-    if (len % (int)(sizeof(Sint16) * 2)) {
+-        fprintf(stderr,"Not an even number of frames! len=%d\n", len);
+-        return;
+-    }
+-#endif
+-
+     for (i = 0; i < len; i += sizeof (Sint16) * 2) {
+-        Sint16 swapl = (Sint16) ((((float) (Sint16) SDL_SwapLE16(*(ptr+0))) *
+-                                    left_f) * dist_f);
+-        Sint16 swapr = (Sint16) ((((float) (Sint16) SDL_SwapLE16(*(ptr+1))) *
+-                                    right_f) * dist_f);
++        Sint16 swapl = (Sint16) (((Sint16) SDL_SwapLE16(*(ptr+0)) * left_i) / 32768);
++        Sint16 swapr = (Sint16) (((Sint16) SDL_SwapLE16(*(ptr+1)) * right_i) / 32768);
+         if (opp) {
+             *(ptr++) = (Sint16) SDL_SwapLE16(swapr);
+             *(ptr++) = (Sint16) SDL_SwapLE16(swapl);
+diff -Nru a/src/mixer.c b/src/mixer.c
+--- a/src/mixer.c	2026-12-22 16:27:38.745427811 +0000
++++ b/src/mixer.c	2026-12-22 16:27:38.825427325 +0000
+@@ -293,6 +293,10 @@
+ }
+ 
+ 
++/* one buffer, kept: only the mixing uses it, with the audio locked */
++static void *effect_buf;
++static int effect_len;
++
+ static void *Mix_DoEffects(int chan, void *snd, int len)
+ {
+     int posteffect = (chan == MIX_CHANNEL_POST);
+@@ -302,10 +306,15 @@
+     if (e != NULL) {    /* are there any registered effects? */
+         /* if this is the postmix, we can just overwrite the original. */
+         if (!posteffect) {
+-            buf = SDL_malloc((size_t)len);
+-            if (buf == NULL) {
+-                return(snd);
++            if (len > effect_len) {
++                buf = SDL_realloc(effect_buf, (size_t)len);
++                if (buf == NULL) {
++                    return(snd);
++                }
++                effect_buf = buf;
++                effect_len = len;
+             }
++            buf = effect_buf;
+             SDL_memcpy(buf, snd, (size_t)len);
+         }
+ 
+@@ -316,7 +325,6 @@
+         }
+     }
+ 
+-    /* be sure to SDL_free() the return value if != snd ... */
+     return(buf);
+ }
+ 
+@@ -383,8 +391,6 @@
+ 
+                     mix_input = Mix_DoEffects(i, mix_channel[i].samples, mixable);
+                     SDL_MixAudioFormat(stream+index, mix_input, mixer.format, mixable, volume);
+-                    if (mix_input != mix_channel[i].samples)
+-                        SDL_free(mix_input);
+ 
+                     mix_channel[i].samples += mixable;
+                     mix_channel[i].playing -= mixable;
+@@ -410,8 +416,6 @@
+ 
+                     mix_input = Mix_DoEffects(i, mix_channel[i].chunk->abuf, remaining);
+                     SDL_MixAudioFormat(stream+index, mix_input, mixer.format, remaining, volume);
+-                    if (mix_input != mix_channel[i].chunk->abuf)
+-                        SDL_free(mix_input);
+ 
+                     if (mix_channel[i].looping > 0) {
+                         --mix_channel[i].looping;

@@ -1,0 +1,47 @@
+From: DoomToon
+Subject: [PATCH] i_joystick: gamepad without a saved GUID
+
+With use_gamepad on and joystick_guid empty (a fresh configuration),
+I_InitJoystick returned before I_InitGamepad, so a pad was never used,
+although I_InitGamepad itself falls back to the first gamepad SDL finds.
+Call it whenever use_gamepad is on. And I_InitGamepad allocated the GUID
+buffer only when joystick_guid was *not* empty, then wrote the GUID into
+it: with an empty one that is the read-only "" literal. Always allocate.
+
+---
+--- a/src/i_joystick.c	2026-10-25 14:30:17.412807095 +0000
++++ b/src/i_joystick.c	2026-10-25 14:30:17.437808485 +0000
+@@ -208,10 +208,9 @@
+     joystick_index = index;
+     gamepad_type = SDL_GameControllerTypeForIndex(index);
+ 
+-    if (strcmp(joystick_guid, ""))
+-    {
+-        joystick_guid = malloc(GUID_STRING_BUF_SIZE);
+-    }
++    // The GUID is written into this buffer below: always a buffer of our
++    // own (an empty joystick_guid is the read-only "" literal).
++    joystick_guid = malloc(GUID_STRING_BUF_SIZE);
+ 
+     guid = SDL_JoystickGetDeviceGUID(joystick_index);
+     SDL_JoystickGetGUIDString(guid, joystick_guid, GUID_STRING_BUF_SIZE);
+@@ -516,14 +515,16 @@
+ {
+     int index;
+ 
+-    if (!usejoystick || !strcmp(joystick_guid, ""))
++    // A gamepad needs no saved GUID: without one, I_InitGamepad takes the
++    // first one SDL knows.
++    if (usejoystick && use_gamepad)
+     {
++        I_InitGamepad();
+         return;
+     }
+ 
+-    if (use_gamepad)
++    if (!usejoystick || !strcmp(joystick_guid, ""))
+     {
+-        I_InitGamepad();
+         return;
+     }
+ 
